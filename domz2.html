@@ -1,0 +1,657 @@
+<!DOCTYPE html>
+<!--
+  ميزان السكري — Diabetes carb & starch calculator (single file, vanilla JS)
+
+  SETUP (search for these constants in the <script> below):
+   1) USDA API key  -> const USDA_API_KEY   (paste your free key from https://fdc.nal.usda.gov/api-key-signup.html)
+   2) User-Agent    -> const OFF_USER_AGENT (e.g. "MizanDiabetes/1.0 (you@example.com)"); Open Food Facts asks for a descriptive one
+   3) Cache TTL     -> const CACHE_TTL_MS   (default 7 days)
+  Until the two REPLACE_ME values are set, USDA search / barcode lookup show a message instead of calling the APIs.
+  Note: browsers may ignore a custom User-Agent header from fetch(); the code retries without it if the request is blocked.
+-->
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ميزان السكري</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap">
+<style>
+:root{--bg:#f2f5f4;--card:#fbfcfb;--ink:#2b3a3d;--mut:#66777b;--line:#e1e8e6;--acc:#2f7f7a;--acc2:#e8f1ef;--ok:#3f9a6b;--warn:#b0802f;--bad:#c8564a;--r:16px}
+@media(prefers-color-scheme:dark){:root{--bg:#141c1e;--card:#1c2629;--ink:#dfe8e7;--mut:#98a8a9;--line:#2c3a3d;--acc:#6bbfb8;--acc2:#223335;--ok:#6cc79a;--warn:#e0b45f;--bad:#f08a7e}.btn,.seg button[aria-pressed=true],.chip[aria-pressed=true]{color:#10201f!important}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Tajawal","Segoe UI",Tahoma,sans-serif;line-height:1.6}
+main{max-width:760px;margin:0 auto;padding:16px 14px 40px;display:grid;gap:14px}
+header h1{margin:8px 0 2px;font-size:2rem;font-weight:800}
+.muted{color:var(--mut);font-size:.88rem;margin:2px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+h2{font-size:1.1rem;margin:0 0 8px}
+button{font:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.btn{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:9px 14px;font-weight:700}
+.btn.ghost{background:transparent;color:var(--acc);border:1.5px solid var(--acc)}
+.x{background:none;border:0;font-size:1.1rem;color:var(--mut);padding:4px 8px}
+input,select{font:inherit;color:inherit;background:var(--bg);border:1.5px solid var(--line);border-radius:10px;padding:8px 10px;max-width:100%}
+input[type=number]{width:110px}
+.main-metric{font-size:3rem;font-weight:800;line-height:1.1;color:var(--acc)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:8px;margin-top:10px}
+.stat{background:var(--acc2);border-radius:10px;padding:8px 10px}.stat b{display:block;font-size:1.15rem}
+.seg{display:inline-flex;border:1.5px solid var(--acc);border-radius:10px;overflow:hidden}
+.seg button{border:0;background:transparent;color:var(--acc);padding:7px 14px;font-weight:700}
+.seg button[aria-pressed=true]{background:var(--acc);color:#fff}
+.track{height:14px;background:var(--line);border-radius:8px;overflow:hidden;margin:8px 0 4px}
+#bar{height:100%;width:0;transition:width .25s}
+#bar.ok{background:var(--ok)}#bar.warnc{background:var(--warn)}#bar.bad{background:var(--bad)}
+.item{border-top:1px solid var(--line);padding:10px 0}.item:first-child{border-top:0}
+.warn{color:var(--warn);font-size:.88rem;margin:4px 0}
+.tip{background:var(--acc2);border-inline-start:4px solid var(--acc);padding:8px 12px;border-radius:8px;margin:6px 0}
+.ov{position:fixed;inset:0;background:rgba(5,15,20,.6);display:flex;align-items:flex-end;justify-content:center;z-index:50}
+.dlg{background:var(--card);width:min(560px,100%);max-height:88vh;overflow:auto;border-radius:var(--r) var(--r) 0 0;padding:14px;display:grid;gap:10px}
+@media(min-width:640px){.ov{align-items:center}.dlg{border-radius:var(--r)}}
+.list{display:grid;gap:6px}
+.fr{display:grid;gap:2px;text-align:start;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 10px;color:inherit}
+.fr:hover{border-color:var(--acc)}
+.badge{display:inline-block;font-size:.75rem;background:var(--warn);color:#fff;border-radius:6px;padding:0 6px;margin-inline-end:4px}
+.field{display:grid;gap:2px}.field input{width:100%}
+#toasts{position:fixed;inset-inline:0;bottom:14px;display:grid;gap:6px;justify-items:center;z-index:60;pointer-events:none}
+.toast{background:var(--ink);color:var(--bg);padding:8px 16px;border-radius:20px;font-weight:500}
+footer{font-size:.8rem;color:var(--mut)}
+.err{color:var(--bad);font-weight:700}
+/* mobile-first layout */
+html{-webkit-text-size-adjust:100%}
+main{max-width:640px;gap:14px;padding:14px 14px calc(104px + env(safe-area-inset-bottom))}
+header h1{font-size:1.45rem;font-weight:800;margin:4px 0 0}
+.card{padding:16px;border-radius:18px;box-shadow:none}
+h2{font-size:1.05rem;margin:0}
+button{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.btn{border-radius:14px;padding:12px 16px;font-weight:700;min-height:46px}
+.wide{width:100%;margin-top:10px}
+input,select{border-radius:12px;font-size:16px;min-height:44px}
+.x{min-width:40px;min-height:40px;border-radius:10px}
+.seg{display:flex;width:100%}.seg button{flex:1;min-height:42px}
+.seg.sm{width:auto}.seg.sm button{padding:6px 14px;min-height:38px}
+.hero{display:flex;align-items:baseline;gap:10px;margin:14px 0 4px}
+.main-metric{font-size:2.6rem;font-weight:800;line-height:1}
+.track{height:12px;margin:8px 0}
+.tg{display:flex;align-items:center;gap:6px;font-size:.92rem}#tgt{width:84px;text-align:center}
+summary{cursor:pointer;font-weight:700;list-style:none;padding:6px 0;min-height:36px}
+summary::-webkit-details-marker{display:none}summary::after{content:" ▾";color:var(--mut)}details[open]>summary::after{content:" ▴"}
+.more{margin-top:10px;border-top:1px solid var(--line);padding-top:6px}
+.grid{grid-template-columns:repeat(3,1fr);gap:8px}
+.stat{padding:8px 4px;text-align:center;border-radius:12px}.stat span{font-size:.76rem;display:block}.stat b{font-size:1.05rem}
+.item{padding:14px 0;display:grid;gap:8px}
+.ctl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}
+.stepper{display:flex;align-items:center;gap:6px}.stepper input{width:84px;text-align:center;font-weight:700}
+.sb{width:44px;height:44px;border-radius:12px;border:1.5px solid var(--acc);background:var(--acc2);color:var(--acc);font-size:1.4rem;line-height:1}
+.empty{text-align:center;padding:14px 0;color:var(--mut)}.empty p{margin:2px 0}.big-e{font-size:2.2rem}
+.dock{position:fixed;inset-inline:0;bottom:0;max-width:640px;margin-inline:auto;display:flex;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line);z-index:40}
+.dock .btn{flex:1;padding-inline:8px}.dock .btn:first-child{flex:2}
+#toasts{bottom:calc(88px + env(safe-area-inset-bottom))}
+/* modals: bottom sheet on phones, full screen for the food picker */
+.ov{align-items:center;padding:12px}
+.dlg{width:min(560px,100%);border-radius:20px;max-height:90vh;max-height:90dvh;overflow:hidden;display:flex;flex-direction:column;gap:12px;padding:16px}
+.dlg>div:last-child{overflow:auto;min-height:0}
+.pick{display:flex;flex-direction:column;gap:10px;height:min(72vh,600px);height:min(72dvh,600px)}
+.pick>*{flex-shrink:0}.pick>.res{flex:1 1 auto;flex-shrink:1;overflow:auto;min-height:0;display:grid;gap:8px;align-content:start}
+.pick>p{margin:0}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.tile{display:grid;gap:2px;justify-items:center;align-content:center;min-height:104px;padding:12px 8px;border-radius:16px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);font-weight:700}
+.tile .ti{font-size:2rem}.tile:hover{border-color:var(--acc)}
+.bcr{display:flex;gap:8px}.bcr input{flex:1;min-width:0}
+.crumb{display:flex;align-items:center;gap:10px;position:sticky;top:0;z-index:1;background:var(--card);padding-bottom:6px}
+.crumb .btn{min-height:40px;padding:6px 12px}
+button.fr{position:relative;padding:12px;padding-inline-end:52px;border-radius:14px;min-height:58px}
+button.fr::after{content:"＋";position:absolute;inset-inline-end:12px;top:50%;transform:translateY(-50%);width:30px;height:30px;border-radius:50%;background:var(--acc);color:var(--card);display:grid;place-items:center;font-weight:700}
+.cf{display:grid;grid-template-columns:1fr 1fr;gap:10px}.cf .field:first-child{grid-column:1/-1}
+@media(max-width:640px){
+  .ov{align-items:flex-end;padding:0}
+  .dlg{width:100%;border-radius:20px 20px 0 0;padding-bottom:calc(16px + env(safe-area-inset-bottom))}
+  .dlg.full{height:100vh;height:100dvh;max-height:none;border-radius:0}
+  .pick{height:auto;flex:1;min-height:0}
+}
+
+/* ===== DARK MODE CONTRAST FIX — append after all existing CSS ===== */
+
+/* Primary buttons: white text on accent background */
+.btn {
+  color: #ffffff !important;
+}
+
+/* Ghost buttons: accent-colored text, transparent bg (already OK, but lock it) */
+.btn.ghost {
+  color: var(--acc) !important;
+  background: transparent !important;
+}
+
+/* Segmented control — pressed state: white text on accent */
+.seg button[aria-pressed="true"] {
+  color: #ffffff !important;
+  background: var(--acc) !important;
+}
+
+/* Segmented control — unpressed state: accent text on transparent */
+.seg button[aria-pressed="false"] {
+  color: var(--acc) !important;
+}
+
+/* Category chips (if present) — same treatment */
+.chip[aria-pressed="true"] {
+  color: #ffffff !important;
+  background: var(--acc) !important;
+}
+
+/* Stepper buttons (+ / −) */
+.sb {
+  color: var(--acc) !important;
+  background: var(--acc2) !important;
+}
+
+/* Dock buttons inherit .btn, but lock explicitly in case of override */
+.dock .btn {
+  color: #ffffff !important;
+}
+.dock .btn.ghost {
+  color: var(--acc) !important;
+  background: transparent !important;
+}
+
+/* Food-row add buttons: the ＋ circle pseudo-element */
+button.fr::after {
+  color: var(--card) !important;
+  background: var(--acc) !important;
+}
+
+/* Tiles (category grid) */
+.tile {
+  color: var(--ink) !important;
+}
+
+/* Inline close / trash buttons */
+.x {
+  color: var(--mut) !important;
+}
+
+/* Modal title and headings — ensure they don't inherit a light color */
+.dlg h2,
+.dlg strong {
+  color: var(--ink) !important;
+}
+
+/* Inputs and selects — text must be readable in both modes */
+input,
+select {
+  color: var(--ink) !important;
+  background: var(--bg) !important;
+}
+
+/* Footer links */
+footer a {
+  color: var(--acc) !important;
+}
+
+/* Toast — invert safely in both modes */
+.toast {
+  color: var(--bg) !important;
+  background: var(--ink) !important;
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>ميزان السكري</h1>
+  <p class="muted">احسب الكارب في وجبتك قبل ما تاكل. مساعدة حسابية بس ومش بديل لكلام دكتورك.</p>
+</header>
+
+<section class="card" id="results" aria-live="polite" aria-label="نتائج الوجبة">
+  <div class="seg" role="group" aria-label="طريقة الحساب">
+    <button type="button" id="mTotal" aria-pressed="true">إجمالي الكارب</button>
+    <button type="button" id="mNet" aria-pressed="false">صافي الكارب</button>
+  </div>
+  <div class="hero"><div class="main-metric" id="mainVal">—</div><div class="muted" id="mainLbl"></div></div>
+  <div class="track"><div id="bar"></div></div>
+  <div class="row"><div id="status" style="font-weight:700">—</div>
+    <label class="tg" for="tgt">الهدف <input id="tgt" type="number" min="1" step="1" inputmode="decimal"> جم</label></div>
+  <details class="more" open><summary>تفاصيل التغذية (الحصة = 15 جم كارب)</summary><div class="grid" id="stats"></div></details>
+</section>
+
+<section class="card">
+  <div class="row"><h2>الوجبة <span id="cnt" class="muted"></span></h2><button class="x" type="button" id="clearBtn">مسح الكل</button></div>
+  <div id="items"></div>
+  <button class="btn ghost wide" type="button" id="customBtn">＋ طعام من ملصق المنتج</button>
+</section>
+
+<section class="card" id="adviceBox"><h2>نصيحة سريعة</h2><div id="advice"></div></section>
+
+<details class="card">
+  <summary>تقدير جرعة الإنسولين (اختياري)</summary>
+  <div class="row" style="margin-top:8px">
+    <label for="icr">وحدة إنسولين تغطي كام جرام كارب؟</label>
+    <input id="icr" type="number" min="1" step="0.5" inputmode="decimal" placeholder="مثال: 10">
+  </div>
+  <p style="margin:8px 0 0">الجرعة التقديرية: <b id="dose">—</b></p>
+  <p class="warn">تقدير حسابي فقط ومش بديل للاستشارة الطبية. اتفق على جرعتك مع دكتورك.</p>
+</details>
+
+<footer>
+  القيم لكل 100 جم وتقريبية؛ راجع ملصق المنتج ودكتورك. بيانات البحث من
+  <a href="https://fdc.nal.usda.gov/" rel="noopener">USDA FoodData Central</a> و
+  <a href="https://world.openfoodfacts.org/" rel="noopener">Open Food Facts</a>
+  (بيانات Open Food Facts مرخّصة بموجب ODbL — © مساهمو Open Food Facts).
+</footer>
+</main>
+<nav class="dock" aria-label="إجراءات الوجبة">
+  <button class="btn" type="button" id="addBtn">＋ إضافة طعام</button>
+  <button class="btn ghost" type="button" id="saveBtn">حفظ</button>
+  <button class="btn ghost" type="button" id="mealsBtn">المحفوظة</button>
+</nav>
+<div id="toasts" aria-live="polite"></div>
+
+<script>
+// ===== CONFIG =====
+const USDA_API_KEY = 'kFmFJtRWJj9nDQHLkK8KqFrwPmzPpqtzTNnWK8tf';          // paste your USDA FoodData Central key
+const OFF_USER_AGENT = 'MizanDiabetes/1.0 (adamprog213@gmail.com)';
+const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // API cache lifetime (7 days)
+
+// ===== HELPERS =====
+const $ = s => document.querySelector(s);
+const num = x => typeof x === 'number' && Number.isFinite(x);
+const fmt = (n, d = 1) => num(n) && n >= 0 ? String(+n.toFixed(d)) : '—';
+// Safe DOM builder: strings are always appended as text nodes (no innerHTML anywhere).
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') e.className = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v !== false && v != null) e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c);
+  return e;
+}
+const jget = (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch { return d; } };
+const jset = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch { return false; } };
+const arr = k => { const v = jget(k, []); return Array.isArray(v) ? v : []; };
+function toast(m) { const t = h('div', { class: 'toast' }, m); $('#toasts').append(t); setTimeout(() => t.remove(), 3000); }
+
+// ===== CACHE (TTL, quota-safe) =====
+function cget(k) { const o = jget(k, null); return o && num(o.t) && Date.now() - o.t <= CACHE_TTL_MS ? o : null; }
+function cset(k, v) { const o = { t: Date.now(), v }; if (jset(k, o)) return; purgeCache(); jset(k, o); }
+function purgeCache() {
+  try {
+    let del = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('mizan:cache:') && !cget(k)) del.push(k);
+    }
+    if (!del.length) for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.startsWith('mizan:cache:')) del.push(k); }
+    del.forEach(k => localStorage.removeItem(k));
+  } catch {}
+}
+
+// ===== VALIDATION (values per 100 g) =====
+function validate(n) {
+  const bad = why => ({ ok: false, why, flags: [] });
+  if (!n) return bad('بيانات ناقصة');
+  for (const k of ['carb', 'protein', 'cal']) if (!num(n[k]) || n[k] < 0) return bad('قيمة غير صالحة في ' + k);
+  for (const k of ['fiber', 'sugar', 'fat']) if (n[k] != null && (!num(n[k]) || n[k] < 0)) return bad('قيمة غير صالحة في ' + k);
+  const fat = n.fat || 0, flags = [];
+  if (n.carb + n.protein + fat > 105) return bad('مجموع الكارب والبروتين والدهون أكبر من 100 جم');
+  if (n.sugar != null && n.sugar > n.carb + 0.05) return bad('السكريات أكبر من الكارب');
+  if (n.fiber != null && n.fiber > n.carb + 0.05) return bad('الألياف أكبر من الكارب');
+  if (n.cal > 920) return bad('سعرات مستحيلة لكل 100 جم');
+  if (n.fiber == null) flags.push('الألياف غير متوفرة');
+  if (n.sugar == null) flags.push('السكريات غير متوفرة');
+  if (n.fat != null) {
+    const est = 4 * n.carb + 4 * n.protein + 9 * n.fat;
+    if (Math.abs(n.cal - est) > 0.2 * est + 10) flags.push('السعرات مش متطابقة مع المغذيات');
+  } else if (n.cal < 0.8 * (4 * n.carb + 4 * n.protein) - 10) flags.push('السعرات أقل من المتوقع');
+  return { ok: true, flags };
+}
+
+// ===== SEED DATA (Egyptian foods, per 100 g). Row: [key, nameAr, nameEn, cat, cooked[c,fib,sug,pro,cal], raw|null, refNote, needsReview] =====
+const G = 'حبوب وخبز', L = 'بقوليات', V = 'خضروات', F = 'فواكه', P = 'بروتين وألبان', O = 'دهون وأخرى';
+const RAW = [
+ ['white_rice','أرز أبيض مصري','White rice',G,[28.2,.4,.1,2.7,130],[80,1.3,.1,7,365],'نصف كوب مطبوخ ≈ 80 جم'],
+ ['basmati','أرز بسمتي','Basmati rice',G,[25,.4,.1,3.5,121],[78,1.5,0,8,350],'نصف كوب مطبوخ ≈ 80 جم',1],
+ ['brown_rice','أرز بني','Brown rice',G,[23,1.8,.4,2.6,112],[77,3.5,.9,7.9,370],'نصف كوب مطبوخ ≈ 100 جم'],
+ ['pasta','مكرونة','Pasta',G,[31,1.8,.6,5.8,158],[75,3.2,2.7,13,371],'نصف كوب مطبوخة ≈ 70 جم'],
+ ['baladi_bread','خبز بلدي','Baladi bread',G,[55,6,2,10,270],null,'رغيف بلدي وسط ≈ 90 جم',1],
+ ['fino_bread','خبز فينو','Fino bread',G,[50,2.5,4,9,270],null,'رغيف فينو ≈ 50 جم',1],
+ ['white_toast','خبز توست أبيض','White toast',G,[49,2.7,5,9,265],null,'شريحة ≈ 28 جم',1],
+ ['brown_toast','خبز توست أسمر','Brown toast',G,[43,6,4,12,250],null,'شريحة ≈ 30 جم',1],
+ ['oats','شوفان','Oats',G,[12,1.7,.3,2.5,71],[66,10.6,1,17,389],'نصف كوب شوفان نيء ≈ 40 جم'],
+ ['bulgur','برغل','Bulgur',G,[18.6,4.5,.1,3.1,83],[76,12.5,.9,12,342]],
+ ['freekeh','فريك','Freekeh',G,[20,4,1,4,100],[70,12,2,13,340],'',1],
+ ['couscous','كسكس','Couscous',G,[23,1.4,.1,3.8,112],[77,5,0,13,376]],
+ ['ful','فول مدمس','Ful medames',L,[15,5,1,6,90],[58,25,3,26,341],'',1],
+ ['taamiya','طعمية','Ta\'amiya (falafel)',L,[30,8,2,11,280],null,'قرص وسط ≈ 30 جم',1],
+ ['lentil_yellow','عدس أصفر','Yellow lentils',L,[20,8,1,9,116],[60,11,2,25,350],'نصف كوب مطبوخ ≈ 100 جم'],
+ ['lentil_brown','عدس بني','Brown lentils',L,[20,7.9,1.8,9,116],[63,11,2,26,353]],
+ ['chickpeas','حمص','Chickpeas',L,[27,7.6,4.8,8.9,164],[61,17,11,19,378]],
+ ['cowpeas','لوبيا','Cowpeas (black-eyed)',L,[21,6.5,3.3,7.7,116],[60,11,7,24,336]],
+ ['white_beans','فاصوليا بيضاء','White beans',L,[25,6.3,.3,8,139],[60,15,2,23,333]],
+ ['okra','بامية','Okra',V,[7.5,3.3,1.5,1.9,33],null],
+ ['potato','بطاطس','Potato',V,[20,1.8,.9,1.9,87],[17,2.2,.8,2,77],'حبة وسط مسلوقة ≈ 150 جم'],
+ ['sweet_potato','بطاطا','Sweet potato',V,[20,3.3,6.5,1.6,90],[20,3,4.2,1.6,86],'حبة صغيرة ≈ 130 جم'],
+ ['cucumber','خيار','Cucumber',V,[3.6,.5,1.7,.7,15],null],
+ ['tomato','طماطم','Tomato',V,[3.9,1.2,2.6,.9,18],null],
+ ['zucchini','كوسة','Zucchini',V,[3.1,1,2.5,1.2,17],null],
+ ['eggplant','باذنجان','Eggplant',V,[5.9,3,3.5,1,25],null],
+ ['molokhia','ملوخية','Molokhia (jute leaves)',V,[5.8,3,.5,4.8,34],null,'',1],
+ ['cauliflower','قرنبيط','Cauliflower',V,[5,2,1.9,1.9,25],null],
+ ['carrot','جزر','Carrot',V,[9.6,2.8,4.7,.9,41],null],
+ ['green_pepper','فلفل أخضر','Green pepper',V,[4.6,1.7,2.4,.9,20],null],
+ ['onion','بصل','Onion',V,[9.3,1.7,4.2,1.1,40],null],
+ ['spinach','سبانخ','Spinach',V,[3.6,2.2,.4,2.9,23],null],
+ ['apple','تفاح','Apple',F,[13.8,2.4,10.4,.3,52],null,'تفاحة وسط ≈ 180 جم'],
+ ['orange','برتقال','Orange',F,[11.8,2.4,9.4,.9,47],null,'برتقالة وسط ≈ 150 جم'],
+ ['banana','موز','Banana',F,[22.8,2.6,12.2,1.1,89],null,'موزة وسط ≈ 120 جم'],
+ ['grapes','عنب','Grapes',F,[18.1,.9,15.5,.7,69],null],
+ ['watermelon','بطيخ','Watermelon',F,[7.6,.4,6.2,.6,30],null],
+ ['mango','مانجو','Mango',F,[15,1.6,13.7,.8,60],null],
+ ['dates','تمر','Dates',F,[75,7,63,2.5,282],null,'تمرة ≈ 8 جم'],
+ ['guava','جوافة','Guava',F,[14.3,5.4,8.9,2.6,68],null],
+ ['chicken_breast','صدر دجاج','Chicken breast',P,[0,0,0,31,165],[0,0,0,23,120]],
+ ['chicken_thigh','فخذ دجاج','Chicken thigh',P,[0,0,0,26,209],[0,0,0,19,121]],
+ ['beef','لحم بقري','Beef',P,[0,0,0,26,250],[0,0,0,20,217],'',1],
+ ['liver','كبدة','Beef liver',P,[5.1,0,0,29,175],[3.9,0,0,20,135]],
+ ['tilapia','سمك بلطي','Tilapia',P,[0,0,0,26,128],[0,0,0,20,96]],
+ ['mullet','سمك بورى','Grey mullet',P,[0,0,0,23,150],[0,0,0,19,117],'',1],
+ ['egg','بيض','Egg (boiled)',P,[1.1,0,1.1,12.6,155],null,'بيضة ≈ 50 جم'],
+ ['cottage','جبن قريش','Cottage cheese',P,[3.4,0,2.7,11.1,98],null],
+ ['white_cheese','جبنة بيضاء','White cheese (feta-style)',P,[4,0,4,14,264],null,'',1],
+ ['yogurt','زبادي','Plain yogurt',P,[4.7,0,4.7,3.5,61],null,'علبة ≈ 150 جم'],
+ ['laban','لبن رائب','Laban rayeb',P,[4.5,0,4.5,3.3,55],null,'',1],
+ ['milk','حليب','Milk',P,[4.8,0,5,3.4,61],null,'كوب ≈ 240 جم'],
+ ['tuna','تونة','Canned tuna (in water)',P,[0,0,0,25,116],null],
+ ['olive_oil','زيت زيتون','Olive oil',O,[0,0,0,0,884],null,'معلقة كبيرة ≈ 14 جم'],
+ ['ghee','سمنة','Ghee',O,[0,0,0,.3,876],null],
+ ['tahini','طحينة','Tahini',O,[21.2,9.3,.5,17,595],null,'معلقة كبيرة ≈ 15 جم'],
+ ['honey','عسل أبيض','Honey',O,[82.4,.2,82.1,.3,304],null,'معلقة صغيرة ≈ 7 جم'],
+ ['sugar','سكر','Sugar',O,[100,0,100,0,387],null,'معلقة صغيرة ≈ 4 جم']
+];
+const nu = a => ({ carb: a[0], fiber: a[1], sugar: a[2], protein: a[3], cal: a[4] });
+const SEED = RAW.map(([k, ar, en, cat, c, rw, ref, rev]) => ({
+  id: 'seed:' + k, nameAr: ar, nameEn: en, category: cat, hasStates: !!rw, cooked: nu(c), raw: nu(rw || c),
+  refNote: ref || '', rawWarning: rw ? 'تنبيه: القيم دي للوزن النيء (قبل الطهي)، والأكل بيزيد وزنه بعد الطهي. اختار "مطبوخ" لو بتزن الأكل الجاهز.' : '',
+  needsReview: !!rev, source: 'seed', flags: []
+})).filter(f => { const ok = validate(f.cooked).ok && validate(f.raw).ok; if (!ok) console.warn('Seed rejected:', f.id); return ok; });
+
+const okFood = f => f && typeof f === 'object' && f.cooked && f.raw && validate(f.cooked).ok && validate(f.raw).ok;
+let custom = arr('mizan:custom').filter(okFood);
+
+// ===== STATE =====
+const st0 = jget('mizan:settings', {}) || {};
+const S = { items: [], mode: st0.mode === 'net' ? 'net' : 'total', target: num(st0.target) ? st0.target : 45, icr: num(st0.icr) ? st0.icr : NaN };
+const saveSettings = () => jset('mizan:settings', { mode: S.mode, target: num(S.target) ? S.target : null, icr: num(S.icr) ? S.icr : null });
+
+// ===== MATH =====
+function itemN(it) {
+  const b = it.food[it.state] || it.food.cooked, f = (num(it.grams) && it.grams > 0 ? it.grams : 0) / 100;
+  const carb = b.carb * f, fiber = b.fiber * f;
+  return { carb, fiber, net: Math.max(0, carb - fiber), sugar: b.sugar * f, protein: b.protein * f, cal: b.cal * f };
+}
+function totals() {
+  const T = { carb: 0, fiber: 0, net: 0, sugar: 0, protein: 0, cal: 0 };
+  for (const it of S.items) { const n = itemN(it); for (const k in T) T[k] += n[k]; }
+  return T;
+}
+function adviceFor(T, a) {
+  const out = [], highCarb = a >= 30;
+  if (highCarb && T.protein < 10) out.push('الكارب عالي والبروتين قليل. جرّب تضيف بروتين (دجاج، سمك، بيض أو جبن قريش) عشان السكر يطلع أبطأ.');
+  if (highCarb && T.fiber < 4) out.push('الألياف قليلة. ابدأ أكلك بطبق سلطة أو خضار قبل النشويات.');
+  if (!out.length && T.protein >= 15 && a >= 15 && a <= 60) out.push('وجبة متوازنة، أحسنت! للأفضل كُل بالترتيب ده: الخضار الأول، بعدين البروتين، وآخر حاجة النشويات عشان تقلل ارتفاع السكر بعد الأكل.');
+  if (!out.length) out.push('افحص السكر بعد الأكل بساعتين عشان تعرف تأثير الوجبة دي عليك.');
+  return out.slice(0, 2);
+}
+
+// ===== RENDER =====
+const STATS = [['tc', 'إجمالي الكارب', 'جم'], ['fb', 'الألياف', 'جم'], ['nt', 'صافي الكارب', 'جم'], ['sg', 'السكريات', 'جم'], ['pr', 'البروتين', 'جم'], ['cl', 'السعرات', 'سعر'], ['sv', 'حصص النشويات', 'حصة']];
+$('#stats').append(...STATS.map(([id, l]) => h('div', { class: 'stat' }, h('span', { class: 'muted' }, l), h('b', { id }, '—'))));
+const set = (id, t) => { $('#' + id).textContent = t; };
+
+function renderResults() {
+  const T = totals(), net = S.mode === 'net', a = net ? T.net : T.carb;
+  set('mainLbl', net ? 'صافي الكارب' : 'إجمالي الكارب'); set('mainVal', fmt(a) + ' جم');
+  set('tc', fmt(T.carb)); set('fb', fmt(T.fiber)); set('nt', fmt(T.net)); set('sg', fmt(T.sugar)); set('pr', fmt(T.protein)); set('cl', fmt(T.cal, 0)); set('sv', fmt(a / 15));
+  const bar = $('#bar');
+  if (num(S.target) && S.target > 0) {
+    const p = a / S.target;
+    bar.style.width = Math.min(100, p * 100) + '%';
+    bar.className = p < .85 ? 'ok' : p <= 1.05 ? 'warnc' : 'bad';
+    set('status', p < .85 ? 'ضمن الهدف ✅ (' + fmt(p * 100, 0) + '%)' : p <= 1.05 ? 'قريب من الحد ⚠️ (' + fmt(p * 100, 0) + '%)' : 'زيادة ' + fmt(a - S.target) + ' جم عن الهدف ❌');
+  } else { bar.style.width = '0'; bar.className = ''; set('status', '—'); }
+  const dose = num(S.icr) && S.icr > 0 ? a / S.icr : NaN;
+  set('dose', num(dose) ? fmt(dose, 1) + ' وحدة' : '—');
+  const adv = $('#advice'); adv.replaceChildren();
+  if (!S.items.length) adv.append(h('p', { class: 'muted' }, 'ضيف أكل للوجبة وهتظهر لك نصايح هنا.'));
+  else adviceFor(T, a).forEach(t => adv.append(h('div', { class: 'tip' }, t)));
+}
+
+function renderItems() {
+  const box = $('#items'); box.replaceChildren();
+  set('cnt', S.items.length ? '(' + S.items.length + ')' : '');
+  if (!S.items.length) { box.append(h('div', { class: 'empty' }, h('div', { class: 'big-e' }, '🍽️'), h('p', {}, 'الوجبة فاضية'), h('p', { class: 'muted' }, 'اضغط "إضافة طعام" تحت وابدأ.'))); return; }
+  for (const it of S.items) {
+    const name = it.food.nameAr || it.food.nameEn || 'طعام';
+    const cv = h('div', { class: 'muted' });
+    const upd = () => { const n = itemN(it); cv.textContent = 'كارب: ' + fmt(n.carb) + ' جم · صافي: ' + fmt(n.net) + ' جم'; };
+    upd();
+    const g = h('input', { type: 'number', min: '0', step: '1', inputmode: 'decimal', value: String(it.grams), 'aria-label': 'الوزن بالجرام لـ ' + name,
+      oninput: e => { const v = parseFloat(e.target.value); it.grams = num(v) && v >= 0 ? v : 0; upd(); renderResults(); } });
+    const step = d => () => { it.grams = Math.max(0, Math.round(((num(it.grams) ? it.grams : 0) + d) * 10) / 10); g.value = String(it.grams); upd(); renderResults(); };
+    const stepper = h('div', { class: 'stepper', dir: 'ltr' },
+      h('button', { class: 'sb', type: 'button', 'aria-label': 'تقليل 10 جم', onclick: step(-10) }, '−'), g,
+      h('button', { class: 'sb', type: 'button', 'aria-label': 'زيادة 10 جم', onclick: step(10) }, '+'), h('span', { class: 'muted' }, 'جم'));
+    const ctl = [stepper];
+    if (it.food.hasStates) ctl.push(h('div', { class: 'seg sm', role: 'group', 'aria-label': 'حالة الطعام' },
+      ...[['cooked', 'مطبوخ'], ['raw', 'نيء']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(it.state === v), onclick: () => { it.state = v; renderItems(); renderResults(); } }, l))));
+    const kids = [h('div', { class: 'row' }, h('strong', {}, name), h('button', { class: 'x', type: 'button', 'aria-label': 'حذف ' + name, onclick: () => { S.items = S.items.filter(x => x !== it); renderItems(); renderResults(); } }, '✕'))];
+    if (it.food.refNote) kids.push(h('div', { class: 'muted' }, it.food.refNote));
+    kids.push(h('div', { class: 'ctl' }, ...ctl), cv);
+    if (it.state === 'raw' && it.food.hasStates) kids.push(h('p', { class: 'warn' }, it.food.rawWarning));
+    box.append(h('div', { class: 'item' }, ...kids));
+  }
+}
+const refresh = () => { renderItems(); renderResults(); };
+
+// ===== MODAL (role=dialog, focus trap, Esc, returns focus) =====
+function modal(title, body, opts = {}) {
+  const trigger = document.activeElement;
+  const ov = h('div', { class: 'ov' });
+  const dlg = h('div', { class: 'dlg' + (opts.full ? ' full' : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'mt', tabindex: '-1' },
+    h('div', { class: 'row' }, h('h2', { id: 'mt' }, title), h('button', { class: 'x', type: 'button', 'aria-label': 'إغلاق', onclick: () => close() }, '✕')), body);
+  ov.append(dlg); document.body.append(ov);
+  const foc = () => [...dlg.querySelectorAll('button,input,select,textarea')].filter(e => !e.disabled);
+  function key(e) {
+    if (e.key === 'Escape') { e.stopPropagation(); close(); return; }
+    if (e.key !== 'Tab') return;
+    const f = foc(); if (!f.length) return;
+    const a = f[0], z = f[f.length - 1], cur = document.activeElement;
+    if (!dlg.contains(cur) || (e.shiftKey && cur === a)) { e.preventDefault(); z.focus(); }
+    else if (!e.shiftKey && cur === z) { e.preventDefault(); a.focus(); }
+  }
+  function close() { document.removeEventListener('keydown', key, true); ov.remove(); opts.onClose && opts.onClose(); if (trigger && trigger.focus) trigger.focus(); }
+  ov.addEventListener('mousedown', e => { if (e.target === ov) close(); });
+  document.addEventListener('keydown', key, true);
+  (opts.focus && dlg.querySelector(opts.focus) || foc()[0] || dlg).focus();
+  return close;
+}
+
+// ===== SEARCH =====
+const norm = s => String(s || '').toLowerCase().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي');
+const allFoods = () => [...custom, ...SEED];
+const localSearch = t => { const n = norm(t); return allFoods().filter(f => norm(f.nameAr).includes(n) || norm(f.nameEn).includes(n)).slice(0, 15); };
+const srcLbl = f => ({ seed: 'قاعدة البيانات', usda: 'من USDA', off: 'من Open Food Facts', custom: 'طعام مخصص' }[f.source] || '');
+
+function extFood(src, id, nameAr, nameEn, n) {
+  const v = validate(n); if (!v.ok) return null;
+  const b = { carb: n.carb, fiber: n.fiber ?? 0, sugar: n.sugar ?? 0, protein: n.protein, cal: n.cal, fat: n.fat ?? 0 };
+  return { id: src + ':' + id, nameAr, nameEn, category: src, hasStates: false, cooked: b, raw: b, refNote: '', rawWarning: '', needsReview: false, source: src, flags: v.flags };
+}
+async function usdaSearch(q, signal) {
+  const key = 'mizan:cache:usda:' + q.toLowerCase(), c = cget(key); if (c) return c.v;
+  const u = new URL('https://api.nal.usda.gov/fdc/v1/foods/search');
+  u.search = new URLSearchParams({ query: q, dataType: 'Foundation,SR Legacy', pageSize: '10', api_key: USDA_API_KEY });
+  const r = await fetch(u, { signal }); if (!r.ok) throw new Error('http ' + r.status);
+  const j = await r.json(), out = [];
+  for (const f of j.foods || []) {
+    const m = id => { const x = (f.foodNutrients || []).find(n => n.nutrientId === id); return x && num(x.value) ? x.value : null; };
+    const n = { carb: m(1005), fiber: m(1079), sugar: m(2000) ?? m(1063), protein: m(1003), cal: m(1008) ?? m(2047) ?? m(2048), fat: m(1004) };
+    if (n.carb == null || n.protein == null || n.cal == null) continue;
+    const food = extFood('usda', f.fdcId, f.description, f.description, n); if (food) out.push(food);
+  }
+  cset(key, out); return out;
+}
+async function offLookup(code, signal) {
+  const key = 'mizan:cache:off:' + code, c = cget(key); if (c) return c.v;
+  const url = 'https://world.openfoodfacts.org/api/v2/product/' + encodeURIComponent(code) + '.json?fields=product_name,product_name_ar,nutriments';
+  let r;
+  try { r = await fetch(url, { signal, headers: { 'User-Agent': OFF_USER_AGENT } }); }
+  catch (e) { if (e.name === 'AbortError') throw e; r = await fetch(url, { signal }); }
+  if (!r.ok && r.status !== 404) throw new Error('http ' + r.status);
+  const j = r.ok ? await r.json() : null;
+  if (!j || j.status !== 1 || !j.product) { cset(key, null); return null; }
+  const p = j.product, nm = p.nutriments || {}, g = k => num(Number(nm[k])) && nm[k] !== '' && nm[k] != null ? Number(nm[k]) : null;
+  const n = { carb: g('carbohydrates_100g'), fiber: g('fiber_100g'), sugar: g('sugars_100g'), protein: g('proteins_100g'), fat: g('fat_100g'), cal: g('energy-kcal_100g') ?? (g('energy_100g') != null ? g('energy_100g') / 4.184 : null) };
+  if (n.carb == null || n.protein == null || n.cal == null) { cset(key, null); return null; }
+  const name = p.product_name_ar || p.product_name || 'منتج ' + code;
+  const food = extFood('off', code, name, name, n);
+  cset(key, food); return food;
+}
+
+function foodRow(f, onPick) {
+  const kids = [h('span', { style: 'font-weight:700' }, f.nameAr || f.nameEn),
+    h('span', { class: 'muted' }, srcLbl(f) + ' · ' + fmt(f.cooked.carb) + ' جم كارب / 100 جم')];
+  const bd = [];
+  if (f.needsReview) bd.push(h('span', { class: 'badge' }, '⚠ يحتاج مراجعة'));
+  (f.flags || []).forEach(t => bd.push(h('span', { class: 'badge' }, '⚠ ' + t)));
+  if (bd.length) kids.push(h('span', {}, ...bd));
+  return h('button', { class: 'fr', type: 'button', onclick: () => onPick(f) }, ...kids);
+}
+function addToMeal(f) { S.items.push({ uid: crypto.randomUUID(), food: structuredClone(f), grams: 100, state: 'cooked' }); refresh(); toast('تمت إضافة ' + (f.nameAr || f.nameEn)); }
+
+function openPicker() {
+  const q = h('input', { type: 'search', placeholder: '🔍 ابحث عن أكل (أرز، فول، chicken…)', 'aria-label': 'بحث عن طعام' });
+  const bc = h('input', { type: 'text', inputmode: 'numeric', placeholder: 'رقم الباركود', 'aria-label': 'رقم الباركود' });
+  const box = h('div', { class: 'res' }), msg = h('p', { class: 'muted', role: 'status' });
+  let ctl = null, timer = null, cat = null, close;
+  const ICON = { [G]: '🍚', [L]: '🫘', [V]: '🥕', [F]: '🍎', [P]: '🍗', [O]: '🫒', 'مخصص': '⭐' };
+  const inCat = c => allFoods().filter(f => f.category === c);
+  const done = h('button', { class: 'btn', type: 'button', onclick: () => close() });
+  const updDone = () => { done.textContent = 'تم — عرض الوجبة' + (S.items.length ? ' (' + S.items.length + ')' : ''); };
+  const pick = f => { addToMeal(f); updDone(); };
+  const show = list => list.forEach(f => box.append(foodRow(f, pick)));
+  const crumb = title => h('div', { class: 'crumb' }, h('button', { class: 'btn ghost', type: 'button', onclick: () => { cat = null; q.value = ''; view(); const b = box.querySelector('button'); if (b) b.focus(); } }, '→ التصنيفات'), h('strong', {}, title));
+  function tiles() {
+    const list = [G, L, V, F, P, O, ...(custom.length ? ['مخصص'] : [])];
+    box.append(h('div', { class: 'tiles' }, ...list.map(c => h('button', { class: 'tile', type: 'button', onclick: () => { cat = c; view(); const b = box.querySelector('button'); if (b) b.focus(); } },
+      h('span', { class: 'ti' }, ICON[c]), h('span', {}, c), h('span', { class: 'muted' }, inCat(c).length + ' صنف')))));
+    box.append(h('div', { class: 'bcr' }, bc, h('button', { class: 'btn ghost', type: 'button', onclick: barcode }, 'باركود')));
+    box.append(h('button', { class: 'btn ghost', type: 'button', onclick: () => { close(); openCustom(); } }, '＋ طعام من ملصق المنتج'));
+  }
+  function view() {
+    if (ctl) ctl.abort(); ctl = new AbortController();
+    const t = q.value.trim(); box.replaceChildren(); msg.textContent = '';
+    if (t) { search(t, ctl.signal); return; }
+    if (!cat) { tiles(); return; }
+    box.append(crumb(ICON[cat] + ' ' + cat)); show(inCat(cat));
+  }
+  async function search(t, sig) {
+    const local = localSearch(t); box.append(crumb('نتايج البحث')); show(local);
+    if (local.length >= 3) return;
+    if (!local.length) msg.textContent = 'مفيش نتايج في القائمة.';
+    if (USDA_API_KEY === 'REPLACE_ME') { msg.textContent += ' بحث USDA مش شغال لأن المفتاح لسه متضبطش.'; return; }
+    if (/[\u0600-\u06FF]/.test(t)) { msg.textContent += ' للبحث في USDA اكتب الاسم بالإنجليزي (مثال: lentils).'; return; }
+    msg.textContent = 'بنبحث في USDA…';
+    try { const r = await usdaSearch(t, sig); if (sig.aborted) return; show(r); msg.textContent = r.length || local.length ? '' : 'مفيش نتايج.'; }
+    catch (e) { if (e.name !== 'AbortError') msg.textContent = 'تعذّر الاتصال بـ USDA. جرّب تاني بعد شوية.'; }
+  }
+  async function barcode() {
+    const code = bc.value.trim();
+    if (!/^\d{8,14}$/.test(code)) { msg.textContent = 'الباركود لازم يكون من 8 لـ 14 رقم.'; return; }
+    if (OFF_USER_AGENT === 'REPLACE_ME') { msg.textContent = 'اضبط OFF_USER_AGENT في أول السكربت قبل استخدام الباركود.'; return; }
+    if (ctl) ctl.abort(); ctl = new AbortController(); box.replaceChildren(); box.append(crumb('نتيجة الباركود')); msg.textContent = 'بنبحث عن المنتج…';
+    try {
+      const f = await offLookup(code, ctl.signal);
+      if (f) { box.append(foodRow(f, pick)); msg.textContent = ''; } else msg.textContent = 'المنتج مش موجود أو بياناته ناقصة. ضيفه كطعام مخصص.';
+    } catch (e) { if (e.name !== 'AbortError') msg.textContent = 'تعذّر الاتصال بـ Open Food Facts.'; }
+  }
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(view, 400); });
+  close = modal('إضافة طعام', h('div', { class: 'pick' }, q, msg, box, done), { full: true, onClose: () => ctl && ctl.abort() });
+  updDone(); view();
+}
+
+// ===== CUSTOM FOOD =====
+function openCustom() {
+  const F_ = [['name', 'اسم الطعام', 'text'], ['carb', 'كربوهيدرات (جم/100 جم)', 'number'], ['fiber', 'ألياف (اختياري)', 'number'], ['sugar', 'سكريات (اختياري)', 'number'],
+    ['protein', 'بروتين', 'number'], ['fat', 'دهون (اختياري)', 'number'], ['cal', 'سعرات (لكل 100 جم)', 'number']];
+  const inp = {}, err = h('p', { class: 'err', role: 'alert' });
+  const fields = F_.map(([k, l, t]) => { inp[k] = h('input', { id: 'cf_' + k, type: t, min: t === 'number' ? '0' : null, step: 'any', maxlength: t === 'text' ? '60' : null }); return h('div', { class: 'field' }, h('label', { for: 'cf_' + k }, l), inp[k]); });
+  const val = k => { const v = inp[k].value.trim(); return v === '' ? null : parseFloat(v); };
+  const close = modal('طعام مخصص (من ملصق المنتج)', h('div', { class: 'list' }, h('p', { class: 'muted' }, 'اكتب القيم لكل 100 جم زي ما مكتوبة على الملصق.'), h('div', { class: 'cf' }, ...fields), err,
+    h('button', { class: 'btn', type: 'button', onclick: () => {
+      const name = inp.name.value.trim();
+      if (!name) { err.textContent = 'اكتب اسم الطعام.'; return; }
+      const n = { carb: val('carb'), fiber: val('fiber'), sugar: val('sugar'), protein: val('protein'), fat: val('fat'), cal: val('cal') };
+      if (n.carb == null || n.protein == null || n.cal == null) { err.textContent = 'الكارب والبروتين والسعرات مطلوبين.'; return; }
+      const v = validate(n); if (!v.ok) { err.textContent = 'القيم غير منطقية: ' + v.why; return; }
+      const b = { carb: n.carb, fiber: n.fiber ?? 0, sugar: n.sugar ?? 0, protein: n.protein, cal: n.cal, fat: n.fat ?? 0 };
+      const f = { id: 'custom:' + crypto.randomUUID(), nameAr: name, nameEn: name, category: 'مخصص', hasStates: false, cooked: b, raw: b, refNote: 'من ملصق المنتج (لكل 100 جم)', rawWarning: '', needsReview: false, source: 'custom', flags: v.flags };
+      custom.push(f); if (!jset('mizan:custom', custom)) toast('الطعام اتضاف بس تعذّر حفظه على الجهاز.');
+      addToMeal(f); close();
+    } }, 'حفظ وإضافة للوجبة')), { focus: 'input' });
+}
+
+// ===== SAVED MEALS =====
+function openSave() {
+  if (!S.items.length) { toast('الوجبة فاضية.'); return; }
+  const n = h('input', { type: 'text', maxlength: '60', placeholder: 'اسم الوجبة', 'aria-label': 'اسم الوجبة' });
+  const close = modal('حفظ الوجبة', h('div', { class: 'list' }, n, h('button', { class: 'btn', type: 'button', onclick: () => {
+    const name = n.value.trim(); if (!name) { toast('اكتب اسم للوجبة.'); return; }
+    const m = arr('mizan:meals');
+    m.push({ id: crypto.randomUUID(), name, saved: Date.now(), items: S.items.map(i => ({ food: i.food, grams: i.grams, state: i.state })) });
+    if (jset('mizan:meals', m)) { toast('تم حفظ الوجبة.'); close(); } else toast('تعذّر الحفظ (مساحة التخزين ممتلئة).');
+  } }, 'حفظ')), { focus: 'input' });
+}
+function openMeals() {
+  const box = h('div', { class: 'list' });
+  let close;
+  function draw() {
+    box.replaceChildren(); const ms = arr('mizan:meals');
+    if (!ms.length) box.append(h('p', { class: 'muted' }, 'مفيش وجبات محفوظة لسه.'));
+    ms.forEach(m => box.append(h('div', { class: 'fr' }, h('strong', {}, String(m.name || 'وجبة')),
+      h('span', { class: 'muted' }, (Array.isArray(m.items) ? m.items.length : 0) + ' عناصر'),
+      h('div', { class: 'row', style: 'justify-content:flex-start' },
+        h('button', { class: 'btn', type: 'button', onclick: () => {
+          S.items = (Array.isArray(m.items) ? m.items : []).filter(i => okFood(i.food)).map(i => ({ uid: crypto.randomUUID(), food: i.food, grams: num(Number(i.grams)) && i.grams >= 0 ? Number(i.grams) : 0, state: i.state === 'raw' ? 'raw' : 'cooked' }));
+          refresh(); toast('تم تحميل الوجبة.'); close();
+        } }, 'تحميل'),
+        h('button', { class: 'btn ghost', type: 'button', onclick: () => { jset('mizan:meals', arr('mizan:meals').filter(x => x.id !== m.id)); draw(); } }, 'حذف')))));
+  }
+  close = modal('الوجبات المحفوظة', box); draw();
+}
+
+// ===== WIRING =====
+function setMode(m) { S.mode = m; $('#mTotal').setAttribute('aria-pressed', String(m === 'total')); $('#mNet').setAttribute('aria-pressed', String(m === 'net')); saveSettings(); renderResults(); }
+$('#mTotal').addEventListener('click', () => setMode('total'));
+$('#mNet').addEventListener('click', () => setMode('net'));
+$('#tgt').value = num(S.target) ? S.target : '';
+$('#icr').value = num(S.icr) ? S.icr : '';
+$('#tgt').addEventListener('input', e => { const v = parseFloat(e.target.value); S.target = num(v) ? v : NaN; saveSettings(); renderResults(); });
+$('#icr').addEventListener('input', e => { const v = parseFloat(e.target.value); S.icr = num(v) ? v : NaN; saveSettings(); renderResults(); });
+$('#addBtn').addEventListener('click', openPicker);
+$('#customBtn').addEventListener('click', openCustom);
+$('#saveBtn').addEventListener('click', openSave);
+$('#mealsBtn').addEventListener('click', openMeals);
+$('#clearBtn').addEventListener('click', () => { S.items = []; refresh(); });
+setMode(S.mode); renderItems();
+</script>
+</body>
+</html>
+<!--
+  Foods marked needsReview: true (verify against a trusted Egyptian food-composition table / your dietitian):
+  أرز بسمتي، خبز بلدي، خبز فينو، خبز توست أبيض، خبز توست أسمر، فريك، فول مدمس، طعمية، ملوخية،
+  لحم بقري، سمك بورى، جبنة بيضاء، لبن رائب.
+  (Values vary a lot with recipe/brand: bread, ful, ta'amiya and cheese especially.)
+-->
